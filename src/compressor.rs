@@ -107,6 +107,13 @@ pub fn compress_zip(
     let mut zip = ZipWriter::new(file);
 
     for file_path in files {
+        let display_name = file_path
+            .strip_prefix(base_dir)
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|_| file_path.display().to_string());
+        pb.set_message(display_name.clone());
+        let pb = pb.clone();
+        pb.suspend(|| println!("正在压缩: {}", display_name));
         pb.inc(1);
 
         let relative_path = file_path
@@ -158,6 +165,13 @@ pub fn compress_tar_gz(
     let mut tar = Builder::new(gz_encoder);
 
     for file_path in files {
+        let display_name = file_path
+            .strip_prefix(base_dir)
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|_| file_path.display().to_string());
+        pb.set_message(display_name.clone());
+        let pb = pb.clone();
+        pb.suspend(|| println!("正在压缩: {}", display_name));
         pb.inc(1);
 
         let relative_path = file_path
@@ -195,6 +209,13 @@ pub fn compress_7z(
     let mut sz_writer = SevenZWriter::create(output_path).context("创建7Z文件失败")?;
 
     for file_path in files {
+        let display_name = file_path
+            .strip_prefix(base_dir)
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|_| file_path.display().to_string());
+        pb.set_message(display_name.clone());
+        let pb = pb.clone();
+        pb.suspend(|| println!("正在压缩: {}", display_name));
         pb.inc(1);
 
         let relative_path = file_path

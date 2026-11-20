@@ -14,8 +14,8 @@ struct Cli {
     #[command(subcommand)]
     command: Option<Commands>,
 
-    /// 指定配置文件路径
-    #[arg(short, long, value_name = "FILE")]
+    /// 指定配置文件路径 (别名: --ztrtoml)
+    #[arg(short, long, value_name = "FILE", visible_alias = "ztrtoml")]
     config: Option<PathBuf>,
 }
 
@@ -62,7 +62,11 @@ fn main() -> Result<()> {
             let all_files = collect_all_files(&base_dir)?;
 
             // 应用忽略规则
-            let ignore_rules = IgnoreRules::new(&config.get_ignore_rules(), &base_dir)?;
+            let ignore_rules = IgnoreRules::new(
+                &config.get_ignore_rules(),
+                &config.get_include_patterns(),
+                &base_dir,
+            )?;
             let files_to_compress = ignore_rules.filter_files(all_files.into_iter())?;
 
             if files_to_compress.is_empty() {
@@ -89,7 +93,11 @@ fn main() -> Result<()> {
             let all_files = collect_all_files(&base_dir)?;
 
             // 应用忽略规则
-            let ignore_rules = IgnoreRules::new(&config.get_ignore_rules(), &base_dir)?;
+            let ignore_rules = IgnoreRules::new(
+                &config.get_ignore_rules(),
+                &config.get_include_patterns(),
+                &base_dir,
+            )?;
             let files_to_compress = ignore_rules.filter_files(all_files.into_iter())?;
 
             if files_to_compress.is_empty() {

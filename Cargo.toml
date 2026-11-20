@@ -24,6 +24,8 @@ tar = "0.4"
 flate2 = "1.0"
 sevenz-rust = "0.6"
 ignore = "0.4"
+globset = "0.4"
+time = { version = "0.3", features = ["std", "local-offset"] }
 indicatif = "0.17"
 anyhow = "1.0"
 walkdir = "2.3.3"

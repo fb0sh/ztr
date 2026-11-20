@@ -16,10 +16,24 @@
 //! fn main() -> anyhow::Result<()> {
 //!     let config_path = PathBuf::from("ztr.toml");
 //!     let config = Config::load(&config_path)?;
-//!     
+//!
 //!     let current_dir = std::env::current_dir()?;
-//!     compressor::compress_directory(&config, &current_dir)?;
-//!     
+//!     let all_files: Vec<PathBuf> = walkdir::WalkDir::new(&current_dir)
+//!         .into_iter()
+//!         .filter_map(|e| e.ok())
+//!         .filter(|e| e.path().is_file())
+//!         .map(|e| e.path().to_path_buf())
+//!         .collect();
+//!
+//!     let rules = ztr_lib::ignore_rules::IgnoreRules::new(
+//!         &config.get_ignore_rules(),
+//!         &config.get_include_patterns(),
+//!         &current_dir,
+//!     )?;
+//!     let files = rules.filter_files(all_files.into_iter())?;
+//!
+//!     compressor::compress_directory(&config, &current_dir, files)?;
+//!
 //!     Ok(())
 //! }
 //! ```
