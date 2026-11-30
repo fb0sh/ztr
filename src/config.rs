@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// 表示 ZTR 压缩工具的配置。
 /// 包含压缩格式、输出文件名、忽略规则和忽略文件路径。
@@ -26,6 +26,37 @@ pub struct Config {
     /// 已经解析的忽略文件内容 (在加载配置时读取并存储)
     #[serde(skip)]
     pub resolved_ignore_file_content: Option<String>,
+    /// "拣中药" 分组列表 (可选)。
+    /// 定义了 `[[group]]` 时启用多组模式: 每组手写 zip 内目的录 (name)，
+    /// 并指定磁盘来源 (base) 及组级 ignore/include 规则。
+    /// 未定义时保持原有单目录模式。
+    #[serde(default, rename = "group")]
+    pub groups: Vec<GroupConfig>,
+}
+
+/// 分组配置: 从磁盘某处搜集文件，挂到压缩包内自定义的目录骨架下。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GroupConfig {
+    /// zip 内目的录 (归档前缀)，可含子路径，如 "代码/A项目"。
+    pub to_zip: String,
+    /// 磁盘来源基准目录 (相对配置文件所在目录，或绝对路径)。
+    pub from_dir_base: String,
+    /// 组级忽略规则 (可选)。
+    #[serde(default)]
+    pub ignore: Option<Vec<String>>,
+    /// 组级白名单 (可选)。
+    #[serde(default)]
+    pub include: Option<Vec<String>>,
+    /// 组级忽略文件 (可选)，相对该组 `from_dir_base` 目录解析，
+    /// 如 `ignore_file = "./.gitignore"` 即来源目录自带的 .gitignore。
+    #[serde(default)]
+    pub ignore_file: Option<String>,
+    /// 已解析的组级忽略文件内容 (加载配置时读取)
+    #[serde(skip)]
+    pub resolved_ignore_file_content: Option<String>,
+    /// 已解析的组级忽略文件路径 (加载配置时计算；该文件本身不打包)
+    #[serde(skip)]
+    pub resolved_ignore_file_path: Option<PathBuf>,
 }
 
 impl Default for Config {
@@ -62,6 +93,7 @@ impl Default for Config {
             ignore_file: None,
             include: None,
             resolved_ignore_file_content: None, // 默认初始化为 None
+            groups: Vec::new(),
         }
     }
 }
@@ -110,6 +142,48 @@ impl Config {
             };
             if let Ok(file_content) = std::fs::read_to_string(&resolved) {
                 config.resolved_ignore_file_content = Some(file_content);
+            }
+        }
+
+        // 验证分组配置
+        let config_dir = path
+            .as_ref()
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| PathBuf::from("."));
+        let mut seen_names: Vec<String> = Vec::new();
+        for group in &mut config.groups {
+            // 统一分隔符为 '/'
+            group.to_zip = group.to_zip.trim().replace('\\', "/").to_string();
+            // 去掉首尾的 '/' 与 './'，归一化为干净的前缀
+            while group.to_zip.starts_with("./") {
+                group.to_zip = group.to_zip[2..].to_string();
+            }
+            group.to_zip = group.to_zip.trim_matches('/').to_string();
+            if group.to_zip.is_empty() {
+                anyhow::bail!("[[group]] 的 to_zip 不能为空");
+            }
+            if group.from_dir_base.trim().is_empty() {
+                anyhow::bail!("[[group]] \"{}\" 的 from_dir_base 不能为空", group.to_zip);
+            }
+            if seen_names.contains(&group.to_zip) {
+                anyhow::bail!("[[group]] to_zip 重复: \"{}\"", group.to_zip);
+            }
+            seen_names.push(group.to_zip.clone());
+
+            // 读取组级忽略文件: 相对该组 from_dir_base 解析 (而 from_dir_base 相对配置文件所在目录解析)
+            if let Some(ignore_file) = &group.ignore_file {
+                let group_base = config_dir.join(Path::new(group.from_dir_base.trim()));
+                let resolved = if Path::new(ignore_file).is_absolute() {
+                    PathBuf::from(ignore_file)
+                } else {
+                    group_base.join(ignore_file)
+                };
+                // 与全局 ignore_file 一致: 文件不存在时静默跳过
+                let content = std::fs::read_to_string(&resolved).ok();
+                group.resolved_ignore_file_path = content.as_ref().map(|_| resolved);
+                group.resolved_ignore_file_content = content;
             }
         }
 
@@ -314,6 +388,79 @@ impl Config {
         }
         patterns
     }
+
+    /// 获取某个分组的忽略规则列表 (有序去重)。
+    ///
+    /// 顺序: 组级 `ignore`、组级 `ignore_file` 内容、全局 `ignore`、全局 `ignore_file` 内容。
+    /// 白名单规则由 [`Config::get_group_include_patterns`] 单独提供。
+    pub fn get_group_ignore_rules(&self, group: &GroupConfig) -> Vec<String> {
+        let mut all_rules: Vec<String> = Vec::new();
+        let push = |rule: String, all: &mut Vec<String>| {
+            if !all.contains(&rule) {
+                all.push(rule);
+            }
+        };
+
+        if let Some(list) = &group.ignore {
+            for rule in list {
+                push(rule.clone(), &mut all_rules);
+            }
+        }
+        if let Some(content) = &group.resolved_ignore_file_content {
+            for line in content.lines() {
+                let trimmed = line.trim();
+                if !trimmed.is_empty() && !trimmed.starts_with('#') {
+                    push(trimmed.to_string(), &mut all_rules);
+                }
+            }
+        }
+        if let Some(list) = &self.ignore {
+            for rule in list {
+                push(rule.clone(), &mut all_rules);
+            }
+        }
+        if let Some(content) = &self.resolved_ignore_file_content {
+            for line in content.lines() {
+                let trimmed = line.trim();
+                if !trimmed.is_empty() && !trimmed.starts_with('#') {
+                    push(trimmed.to_string(), &mut all_rules);
+                }
+            }
+        }
+        all_rules
+    }
+
+    /// 获取某个分组的白名单 glob 模式列表。
+    ///
+    /// 组级 `include` 优先；未配置时回退到全局 `include`。
+    pub fn get_group_include_patterns(&self, group: &GroupConfig) -> Vec<String> {
+        match &group.include {
+            Some(list) if !list.is_empty() => {
+                let mut patterns: Vec<String> = Vec::new();
+                for pattern in list {
+                    let normalized = pattern.trim().trim_start_matches('!').to_string();
+                    if !normalized.is_empty() && !patterns.contains(&normalized) {
+                        patterns.push(normalized);
+                    }
+                }
+                patterns
+            }
+            _ => self.get_include_patterns(),
+        }
+    }
+
+    /// 解析分组的磁盘来源目录: 绝对路径直接使用；相对路径以配置文件所在目录为基准。
+    ///
+    /// # 参数
+    /// - `config_dir`: 配置文件所在目录。
+    pub fn resolve_group_base(&self, group: &GroupConfig, config_dir: &Path) -> std::path::PathBuf {
+        let base = Path::new(group.from_dir_base.trim());
+        if base.is_absolute() {
+            base.to_path_buf()
+        } else {
+            config_dir.join(base)
+        }
+    }
 }
 
 /// 计算 UTF-8 字符的首字节长度 (用于安全切分多字节字符)。
@@ -408,6 +555,7 @@ mod tests {
             ignore_file: None,
             include: None,
             resolved_ignore_file_content: None,
+            groups: Vec::new(),
         };
         assert_eq!(config.get_output_name(), "my_custom_name");
     }
@@ -432,6 +580,7 @@ mod tests {
             ignore_file: None,
             include: None,
             resolved_ignore_file_content: None,
+            groups: Vec::new(),
         };
         let rules = config.get_ignore_rules();
         assert!(rules.contains(&"rule1".to_string()));
@@ -449,6 +598,7 @@ mod tests {
             ignore_file: None,
             include: None,
             resolved_ignore_file_content: None,
+            groups: Vec::new(),
         };
         config_with_file_content.resolved_ignore_file_content =
             Some("# 注释\nrule_from_file1\n\nrule_from_file2".to_string());
@@ -471,6 +621,7 @@ mod tests {
             ignore_file: None,
             include: None,
             resolved_ignore_file_content: None,
+            groups: Vec::new(),
         };
         config.resolved_ignore_file_content = Some("rule_from_file\ncommon_rule".to_string());
         let rules = config.get_ignore_rules();
@@ -493,6 +644,7 @@ mod tests {
                 "logs/keep.txt".to_string(),
             ]),
             resolved_ignore_file_content: None,
+            groups: Vec::new(),
         };
         config.resolved_ignore_file_content = Some("temp/".to_string());
         // 忽略规则不包含白名单条目
@@ -522,6 +674,7 @@ mod tests {
             // 用户自己写了 `!` 也不会重复取反
             include: Some(vec!["!target/keep.txt".to_string()]),
             resolved_ignore_file_content: None,
+            groups: Vec::new(),
         };
         assert_eq!(
             config.get_include_patterns(),
@@ -555,6 +708,7 @@ mod tests {
             ignore_file: None,
             include: None,
             resolved_ignore_file_content: None,
+            groups: Vec::new(),
         };
         assert_eq!(config.get_output_name(), "sparrow");
         // 后缀展开并追加
@@ -562,5 +716,183 @@ mod tests {
         let name = config.get_output_name();
         assert!(name.starts_with("sparrow_") && name.ends_with("_代码+dxf"));
         assert_eq!(name.len(), "sparrow_".len() + 8 + "_代码+dxf".len());
+    }
+
+    #[test]
+    fn test_config_load_groups() -> Result<()> {
+        let toml_content = r#"
+            format = "zip"
+            output_name = "bundle"
+            [[group]]
+            to_zip = "代码/A项目"
+            from_dir_base = "proj_a"
+            ignore = ["target/"]
+            include = ["*.rs"]
+
+            [[group]]
+            to_zip = "B项目代码"
+            from_dir_base = "C:/data/proj_b"
+        "#;
+        let mut file = NamedTempFile::new()?;
+        write!(file, "{}", toml_content)?;
+        let config = Config::load(file.path())?;
+
+        assert_eq!(config.groups.len(), 2);
+        assert_eq!(config.groups[0].to_zip, "代码/A项目");
+        assert_eq!(config.groups[0].from_dir_base, "proj_a");
+        assert_eq!(
+            config.groups[0].ignore,
+            Some(vec!["target/".to_string()])
+        );
+        assert_eq!(config.groups[1].include, None);
+        Ok(())
+    }
+
+    #[test]
+    fn test_config_groups_validation_errors() {
+        // to_zip 为空
+        let toml = "format = \"zip\"\n[[group]]\nto_zip = \"\"\nfrom_dir_base = \"x\"\n";
+        let mut file = tempfile::Builder::new().suffix(".toml").tempfile().unwrap();
+        std::io::Write::write_all(&mut file, toml.as_bytes()).unwrap();
+        let err = Config::load(file.path()).unwrap_err();
+        assert!(err.to_string().contains("to_zip 不能为空"));
+
+        // to_zip 重复
+        let toml = "format = \"zip\"\n[[group]]\nto_zip = \"A\"\nfrom_dir_base = \"x\"\n\n[[group]]\nto_zip = \"A\"\nfrom_dir_base = \"y\"\n";
+        let mut file = tempfile::Builder::new().suffix(".toml").tempfile().unwrap();
+        std::io::Write::write_all(&mut file, toml.as_bytes()).unwrap();
+        let err = Config::load(file.path()).unwrap_err();
+        assert!(err.to_string().contains("to_zip 重复"));
+
+        // from_dir_base 为空
+        let toml = "format = \"zip\"\n[[group]]\nto_zip = \"A\"\nfrom_dir_base = \"\"\n";
+        let mut file = tempfile::Builder::new().suffix(".toml").tempfile().unwrap();
+        std::io::Write::write_all(&mut file, toml.as_bytes()).unwrap();
+        let err = Config::load(file.path()).unwrap_err();
+        assert!(err.to_string().contains("from_dir_base 不能为空"));
+    }
+
+    #[test]
+    fn test_group_rules_fallback_and_priority() {
+        let mut config = Config {
+            format: "zip".to_string(),
+            output_name: None,
+            suffix_systime: None,
+            ignore: Some(vec![".git/".to_string(), "*.log".to_string()]),
+            ignore_file: None,
+            include: Some(vec!["keep.txt".to_string()]),
+            resolved_ignore_file_content: None,
+            groups: Vec::new(),
+        };
+        config.resolved_ignore_file_content = Some("from_file/".to_string());
+
+        let group = GroupConfig {
+            to_zip: "A".to_string(),
+            from_dir_base: ".".to_string(),
+            ignore: Some(vec!["target/".to_string()]),
+            include: Some(vec!["*.rs".to_string()]),
+            ignore_file: None,
+            resolved_ignore_file_content: None,
+            resolved_ignore_file_path: None,
+        };
+        // 组级规则优先，全局规则兜底 (有序去重)
+        assert_eq!(
+            config.get_group_ignore_rules(&group),
+            vec![
+                "target/".to_string(),
+                ".git/".to_string(),
+                "*.log".to_string(),
+                "from_file/".to_string(),
+            ]
+        );
+        // 组级 include 覆盖全局
+        assert_eq!(
+            config.get_group_include_patterns(&group),
+            vec!["*.rs".to_string()]
+        );
+
+        // 未配置组级规则时回退到全局
+        let bare = GroupConfig {
+            to_zip: "B".to_string(),
+            from_dir_base: ".".to_string(),
+            ignore: None,
+            include: None,
+            ignore_file: None,
+            resolved_ignore_file_content: None,
+            resolved_ignore_file_path: None,
+        };
+        assert_eq!(
+            config.get_group_include_patterns(&bare),
+            vec!["keep.txt".to_string()]
+        );
+        assert_eq!(
+            config.get_group_ignore_rules(&bare),
+            vec![".git/".to_string(), "*.log".to_string(), "from_file/".to_string()]
+        );
+    }
+
+    #[test]
+    fn test_group_ignore_file_resolved_from_dir_base() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let proj = dir.path().join("proj");
+        std::fs::create_dir(&proj)?;
+        std::fs::write(proj.join(".gitignore"), "# 注释\nsecret.txt\nbuild/\n")?;
+
+        let base_str = proj.to_string_lossy().replace('\\', "/");
+        let toml_content = format!(
+            r#"
+            format = "zip"
+            [[group]]
+            to_zip = "A"
+            from_dir_base = "{b}"
+            ignore_file = "./.gitignore"
+        "#,
+            b = base_str
+        );
+        let config_path = dir.path().join("pack.toml");
+        std::fs::write(&config_path, &toml_content)?;
+        let config = Config::load(&config_path)?;
+
+        assert_eq!(config.groups.len(), 1);
+        let group = &config.groups[0];
+        // 组级 ignore_file 内容已解析为规则 (配置未写全局 ignore，故只有这两条)
+        let rules = config.get_group_ignore_rules(group);
+        assert_eq!(
+            rules,
+            vec!["secret.txt".to_string(), "build/".to_string()]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_resolve_group_base() {
+        let config = Config::default();
+        let group_abs = GroupConfig {
+            to_zip: "A".to_string(),
+            from_dir_base: "C:/data/proj".to_string(),
+            ignore: None,
+            include: None,
+            ignore_file: None,
+            resolved_ignore_file_content: None,
+            resolved_ignore_file_path: None,
+        };
+        let group_rel = GroupConfig {
+            to_zip: "B".to_string(),
+            from_dir_base: "sub/proj".to_string(),
+            ignore: None,
+            include: None,
+            ignore_file: None,
+            resolved_ignore_file_content: None,
+            resolved_ignore_file_path: None,
+        };
+        let config_dir = Path::new("G:/cfg");
+        assert_eq!(
+            config.resolve_group_base(&group_abs, config_dir),
+            Path::new("C:/data/proj")
+        );
+        assert_eq!(
+            config.resolve_group_base(&group_rel, config_dir),
+            Path::new("G:/cfg").join("sub/proj")
+        );
     }
 }

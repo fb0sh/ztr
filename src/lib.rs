@@ -32,7 +32,11 @@
 //!     )?;
 //!     let files = rules.filter_files(all_files.into_iter())?;
 //!
-//!     compressor::compress_directory(&config, &current_dir, files)?;
+//!     let entries = files
+//!         .iter()
+//!         .map(|f| compressor::ArchiveEntry::from_disk(&current_dir, f))
+//!         .collect::<anyhow::Result<Vec<_>>>()?;
+//!     compressor::compress_directory(&config, entries, &current_dir)?;
 //!
 //!     Ok(())
 //! }
