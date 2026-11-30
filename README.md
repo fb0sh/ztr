@@ -87,7 +87,7 @@ ignore = ["*.log", ".DS_Store"]
 # 每组 = 一个来源基准 + 一个 zip 内目的录。组与组完全独立，可跨盘。
 
 [[group]]
-to_zip        = "A项目代码"                    # ← 放到 zip 内哪里（可含子路径，如 "代码/A项目"）
+to_zip        = "所有项目/A项目/代码"          # ← 放到 zip 内哪里；支持任意层级 "N级/子级/孙级"
 from_dir_base = "G:/back/share/sparrow/ss_eng" # ← 从磁盘哪个基准目录拿（绝对或相对配置文件）
 ignore        = [".git/", "data/", "doc/", "scripts/"]   # 组级忽略规则
 include       = [                              # 组级白名单：命中的必打包，优先级最高
@@ -103,13 +103,13 @@ include       = [                              # 组级白名单：命中的必�
 ]
 
 [[group]]
-to_zip        = "B项目文档"
+to_zip        = "所有项目/B项目/文档"           # ← 多组可共享父级前缀（如 "所有项目/"），只要全路径不重复
 from_dir_base = "D:/work/archive"              # 换个盘也行
 ignore_file   = "./.gitignore"                 # 用来源目录自带的 .gitignore（相对 from_dir_base）
 include       = ["results*/**", "manual/**/*.pdf"]
 
 [[group]]
-to_zip        = "C项目素材"
+to_zip        = "临时文件"                     # ← 也可以只写一层，挂 zip 根目录，与多级组共存
 from_dir_base = "素材库"                        # 相对路径 = 配置文件所在目录下的 素材库/
 include       = ["**/*.svg"]                   # 所有层级的 svg
 ```
@@ -118,6 +118,24 @@ include       = ["**/*.svg"]                   # 所有层级的 svg
 
 ```bash
 ztr --ztrtoml C:/Users/Lusp/Desktop/my-pack.ztrtoml
+```
+
+上述配置打出来的 zip 内结构（注意 `to_zip` 的多级前缀与共享父级）：
+
+```
+bundle_202611301430_备份.zip
+└── 所有项目/                    ← 两组共享的父级前缀
+    ├── A项目/
+    │   └── 代码/
+    │       ├── Echo_Sentinel.dll          ← 直接文件（相对 from_dir_base）
+    │       ├── a/b/c/d/图1.svg            ← 深路径原样保留
+    │       └── NestShare/...              ← 整棵子树
+    └── B项目/
+        └── 文档/
+            ├── results_2026/...           ← results* 整棵子树
+            └── manual/xxx.pdf
+临时文件/                        ← 挂 zip 根目录的单层组
+└── 素材1.svg
 ```
 
 ### 字段说明
